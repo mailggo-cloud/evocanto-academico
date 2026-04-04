@@ -41,7 +41,7 @@ import plotly.graph_objects as go
 import plotly.express as px
 
 st.set_page_config(page_title="Evocanto — Prototipo", layout="wide", initial_sidebar_state="expanded")
-st.title("Evocanto — Entorno académico experimental 🎤")
+st.title("Evocanto — Entorno académico experimental")
 st.markdown(
 "Versión experimental del motor de análisis acústico de **Evocanto 2.0**, "
 "desarrollada con fines **académicos y de investigación**. "
@@ -197,7 +197,7 @@ def lpc_formants(y, sr, order=12, n_formants=3):
     # Levinson-Durbin via librosa or numpy
     try:
         if HAS_LIBROSA:
-            a = librosa.lpc(frame, order)
+            a = librosa.lpc(frame, order=order)
         else:
             # basic autocorrelation method -> solve Toeplitz
             r = np.correlate(frame, frame, mode='full')
@@ -228,23 +228,51 @@ def lpc_formants(y, sr, order=12, n_formants=3):
     # limit
     return formants[:n_formants]
 
-
 if uploaded_file is not None:
     st.info("Cargando audio...")
     y, sr = load_audio(uploaded_file, sr=None)
+
     if y is None or sr is None:
         st.error("No se pudo leer el archivo de audio. Asegúrate de subir un .wav o .mp3 válido.")
     else:
+        # --- DETECCIÓN DE F0 Y ESTABILIDAD ---
+        try:
+            if HAS_LIBROSA:
+                f0, voiced_flag, voiced_probs = librosa.pyin(
+                    y,
+                    fmin=librosa.note_to_hz('C2'),
+                    fmax=librosa.note_to_hz('C6')
+                )
+            else:
+                raise Exception("Librosa no disponible")  
+            
+            f0_mean = np.nanmean(f0)
+            f0_std = np.nanstd(f0)
+
+            if f0_mean > 300:
+                modo = "agudo"
+            elif f0_mean > 200:
+                modo = "medio"
+            else:
+                modo = "grave"
+
+            estable = f0_std < 10
+
+        except Exception:
+            f0_mean = None
+            modo = "desconocido"
+            estable = False
+
         duration = len(y) / sr
         st.sidebar.markdown(f"**Duración:** {duration:.2f} s")
         st.sidebar.markdown(f"**Sample rate:** {sr} Hz")
         st.sidebar.markdown(f"**Muestras:** {len(y)}")
         st.sidebar.markdown(f"**RMS (dB):** {rms_db(y):.1f} dB")
 
-        # Show player
         st.audio(uploaded_file)
 
         col1, col2 = st.columns([2,1])
+
         with col1:
             st.subheader("Espectrograma")
             spec_fig = plot_spectrogram(y, sr, n_fft=n_fft, hop_length=hop_length)
@@ -258,33 +286,45 @@ if uploaded_file is not None:
             st.subheader("Formantes (estimación acústica – método LPC)")
             st.caption(
                 "Las formantes se estiman mediante un método LPC básico. "
-                "Los valores obtenidos deben interpretarse dentro de un marco académico, "
-                "considerando variabilidad interindividual y condiciones de grabación."
+                "Los valores obtenidos deben interpretarse dentro de un marco académico."
             )
 
-            # Choose order heuristically
-            # For voice, order ~ 2 + sr/1000 -> keep small
             lpc_order = int(2 + sr/1000)
             lpc_order = max(8, min(24, lpc_order))
             formants = lpc_formants(y, sr, order=lpc_order, n_formants=max_formants)
+
+            # --- MENSAJES INTELIGENTES ---
             if len(formants) == 0:
-                st.write("No se encontraron formantes con la configuración actual (muestra corta o ruido).")
+                if modo == "agudo":
+                    st.warning("En registros agudos, la estimación de formantes puede ser menos precisa. Intenta una vocal sostenida.")
+                else:
+                    st.warning("No se pudieron detectar formantes. Intenta una vocal sostenida.")
             else:
                 fm_table = []
                 for i, (f, b) in enumerate(formants, start=1):
-                    fm_table.append({"Formante": f"F{i}", "Frecuencia (Hz)": f"{f:.0f}", "Ancho banda (Hz)": f"{b:.0f}"})
+                    fm_table.append({
+                        "Formante": f"F{i}",
+                        "Frecuencia (Hz)": f"{f:.0f}",
+                        "Ancho banda (Hz)": f"{b:.0f}"
+                    })
                 st.table(fm_table)
 
-            st.subheader("Datos básicos y recomendaciones")
-            st.write(f"Duración: **{duration:.2f} s**")
-            st.write(f"Sample rate: **{sr} Hz**")
-            st.write(f"RMS (dB): **{rms_db(y):.1f} dB**")
+            # --- NUEVO BLOQUE DE INFORMACIÓN ---
+            st.subheader("Análisis vocal")
+
+            if f0_mean is not None:
+                st.write(f"Frecuencia fundamental promedio: **{f0_mean:.1f} Hz**")
+                st.write(f"Registro detectado: **{modo}**")
+            else:
+                st.write("No se pudo estimar la frecuencia fundamental.")
+
+            if not estable:
+                st.warning("La señal no es estable. Intenta una vocal sostenida para un mejor análisis.")
 
             st.markdown("---")
-            st.markdown("**Notas metodológicas (entorno experimental):**")
-            st.write("- Si el espectrograma muestra ruido alto en frecuencias bajas, prueba con un silencio inicial y recortar antes del análisis.")
-            st.write("- Para medir formantes con mayor precisión, usar segmentos sostenidos (vocales) de al menos 300 ms.")
-            st.write("- En futuras versiones: añadir detección de nota, vibrato y comparación con ejemplos de referencia.")
+            st.markdown("**Notas metodológicas:**")
+            st.write("- Usa vocales sostenidas para mejores resultados.")
+            st.write("- En registros agudos, los armónicos se separan más.")
 
 else:
     st.info("Sube un archivo para comenzar. Recomendado: .wav a 44.1 kHz o .mp3")
